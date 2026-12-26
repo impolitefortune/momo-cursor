@@ -49,7 +49,7 @@ namespace Momo {
         [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window,int id,uint mod,uint key);
         [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window,int id);
         public Action<int,int> Button;
-        public Action ToggleCursor,LocationChanged;
+        public Action ToggleCursor,LocationChanged,StackChanged;
         public bool HasShortcut {get;private set;}
         public void EnableShortcut(){
             // Ctrl+Alt+M, without auto-repeat. No global keyboard hook.
@@ -65,6 +65,10 @@ namespace Momo {
             Enabled=Win.RegisterRawInputDevices(new[]{d},1,(uint)Marshal.SizeOf(d));
         }
         protected override void WndProc(ref Message m){
+            if(m.Msg==Stacking.Wake){
+                if(StackChanged!=null)StackChanged();
+                return;
+            }
             if(m.Msg==0x0312 && m.WParam.ToInt32()==101 && HasShortcut && ToggleCursor!=null){
                 ToggleCursor();return;
             }
@@ -90,7 +94,14 @@ namespace Momo {
     // A top-down DIB is shared with GDI+. Reallocate only on actual size changes.
     class Layer : Form {
         readonly bool through;
-        IntPtr dc,dib,previous;
+        [StructLayout(LayoutKind.Sequential)]
+        struct CursorBitmap {
+            public int isIcon,x,y;
+            public IntPtr mask,color;
+        }
+        [DllImport("user32.dll")] static extern IntPtr CreateIconIndirect(ref CursorBitmap info);
+        [DllImport("gdi32.dll")] static extern IntPtr CreateBitmap(int width,int height,uint planes,uint bits,byte[] data);
+        IntPtr dc,dib,previous,mask;
         Bitmap bitmap;
         Graphics canvas;
         bool shown;
@@ -113,6 +124,7 @@ namespace Momo {
             if(dc==IntPtr.Zero)return;
             if(canvas!=null)canvas.Dispose(); if(bitmap!=null)bitmap.Dispose();
             Win.SelectObject(dc,previous);Win.DeleteObject(dib);Win.DeleteDC(dc);dc=IntPtr.Zero;
+            if(mask!=IntPtr.Zero){Win.DeleteObject(mask);mask=IntPtr.Zero;}
             bitmap=null;canvas=null;
         }
         protected override void Dispose(bool disposing){ if(disposing) Free();base.Dispose(disposing); }
@@ -129,6 +141,21 @@ namespace Momo {
             }
             canvas.ResetTransform(); canvas.Clear(Color.Transparent);return canvas;
         }
+        // Hand off this exact premultiplied frame and the user's true hot spot.
+        // CreateIconIndirect copies the bitmap. No disk frames or screen captures.
+        internal IntPtr ExportCursor(Point hot) {
+            if(bitmap==null||hot.X<0||hot.Y<0||hot.X>=bitmap.Width||hot.Y>=bitmap.Height)return IntPtr.Zero;
+            if(mask==IntPtr.Zero){
+                int bytes=((bitmap.Width+15)/16)*2*bitmap.Height;
+                mask=CreateBitmap(bitmap.Width,bitmap.Height,1,1,new byte[bytes]);
+                if(mask==IntPtr.Zero)return IntPtr.Zero;
+            }
+            canvas.Flush(System.Drawing.Drawing2D.FlushIntention.Sync);
+            var info=new CursorBitmap{x=hot.X,y=hot.Y,mask=mask,color=dib};
+            Win.SelectObject(dc,previous);
+            try{return CreateIconIndirect(ref info);}
+            finally{Win.SelectObject(dc,dib);}
+        }
         public bool Present(int x,int y,byte opacity=255){
             canvas.Flush(System.Drawing.Drawing2D.FlushIntention.Sync);
             var pos=new Point(x,y);var size=bitmap.Size;var start=Point.Empty;
@@ -141,7 +168,11 @@ namespace Momo {
         public void MoveOnly(int x,int y){
             if(shown)Win.SetWindowPos(Handle,IntPtr.Zero,x,y,0,0,0x15);
         }
-        public void Raise(){if(shown)Win.SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x13);}
+        public void Raise(){if(shown){
+            if(WindowState==FormWindowState.Minimized)Win.ShowWindow(Handle,4);
+            // TOPMOST, no activation or owner reordering. Recover after Show Desktop.
+            Win.SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x253);
+        }}
         public void Conceal(){if(shown){Win.ShowWindow(Handle,0);shown=false;}}
     }
 

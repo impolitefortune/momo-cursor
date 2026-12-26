@@ -25,7 +25,47 @@ class Checks {
      Check(events.Enabled,"Win32 raw mouse registration"); v.Changed(.5); Console.WriteLine("Volume endpoint: "+v.Available);
      var g=layer.Begin(200,200);new Cat().Draw(g,Pose.Demo(Act.Idle,.7),90,145,80,false,true);
      Check(layer.Present(-16000,-16000),"Win32 layered window");
-     Check((Style(layer.Handle,-20)&0x8080020)==0x8080020,"No activation + layered + click through");layer.Conceal();
+     Check((Style(layer.Handle,-20)&0x8080020)==0x8080020,"No activation + layered + click through");
+     var stack=new Stacking();var point=new Point(-15910,-15910);
+     using(var cover=new Layer(true)){
+       var focused=Win.GetForegroundWindow();
+       cover.Begin(160,160).Clear(Color.LightBlue);
+       Check(cover.Present(-15995,-15995),"overlapping popup created");
+       cover.Raise();
+       Check(Stacking.Above(layer.Handle,point,point)==cover.Handle,"popup initially above stationary cat");
+       Check(stack.Front(layer,point,point)&&Stacking.Above(cover.Handle,point,point)==layer.Handle,"recover topmost on first check");
+       Check(Win.GetForegroundWindow()==focused,"promote without stealing focus");
+       cover.Raise();cover.Conceal();
+       Check(Stacking.Above(layer.Handle,point,point)==IntPtr.Zero,"ignore hidden windows");
+       cover.Present(-15500,-15500);
+       Check(Stacking.Above(layer.Handle,point,point)==IntPtr.Zero,"ignore nonoverlapping windows");
+     }
+     using(var challenger=new Layer(true)){
+        challenger.Begin(140,140).Clear(Color.Coral);
+        challenger.Present(-15995,-15995);
+        for(int i=0;i<120;i++){
+            challenger.Raise();
+            if(!stack.Front(layer,point,point)||Stacking.Above(challenger.Handle,point,point)!=layer.Handle)
+                throw new Exception("animation lost at contest "+i);
+        }
+        Check(true,"120 successive reorders with the same animation window");
+     }
+     var motion=new Cat();
+     for(int j=0;j<120;j++){
+        var pose=new Pose(Act.Walk,j/30.0,j*.14,j*.47);
+        var pos=new Point(500,450);
+        var feet=motion.FeetAt(pose,pos,84);
+        var layout=PointerFrame.Layout(pos,new Rectangle(0,0,1200,900),84,1.5f,feet,false);
+        Size surface=LiveCat.Surface(layout.Size,true);
+        if(surface.Width<272||surface.Height<272||LiveCat.Surface(layout.Size,false)!=layout.Size)throw new Exception("surface");
+        var canvas=layer.Begin(surface.Width,surface.Height);
+        motion.Draw(canvas,pose,layout.Feet.X,layout.Feet.Y,84,false,true);
+        var image=layer.ExportCursor(layout.Hotspot);
+        if(image==IntPtr.Zero||!LiveCat.DestroyCursor(image))throw new Exception("animated image failed "+j);
+     }
+     Check(true,"120 live frames rendered with variable hot spots (local handles only)");
+     stack.Dispose();
+     layer.Conceal();
    }
    int count=0;
    foreach(float dpi in new[]{1f,1.25f,1.5f,2f})foreach(int size in Options.Sizes)
@@ -217,3 +257,4 @@ class Checks {
  }
  [System.Runtime.InteropServices.DllImport("user32.dll",EntryPoint="GetWindowLongW")]static extern int Style(IntPtr h,int n);
 }
+

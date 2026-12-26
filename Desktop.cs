@@ -10,7 +10,7 @@ using Timer=System.Windows.Forms.Timer;
 
 [assembly: AssemblyTitle("墨墨 · 桌面小猫")]
 [assembly: AssemblyProduct("Momo")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.3.4.0")]
 
 namespace Momo {
     internal sealed class Options {
@@ -127,11 +127,14 @@ namespace Momo {
         readonly Cat cat=new Cat();
         readonly Layer overlay=new Layer(true);
         readonly CursorVisibility visibility=new CursorVisibility();
+        readonly Stacking stacking=new Stacking();
+        readonly LiveCat live=new LiveCat();
+
         public bool Shortcut {get{return input.HasShortcut;}}
         public bool Replacing {get{return !Test&&!Paused&&Opt.Replace;}}
         Point lastHot;
         double nextMove;
-        IntPtr under;
+        Point bodyOffset;
         bool cursorFrame;
         readonly Volume endpoint=new Volume();
         readonly MouseEvents input=new MouseEvents();
@@ -142,7 +145,7 @@ namespace Momo {
         readonly Voices voices=new Voices();
         readonly IntPtr hourglass=Win.LoadCursor(IntPtr.Zero,new IntPtr(32514));
         readonly IntPtr wait=Win.LoadCursor(IntPtr.Zero,new IntPtr(32650));
-        double nextRaise,lastPaint=-1, lastSound=-2, lastVol=-2, lastPanel, nextScreen, lastPress=-1;
+        double lastPaint=-1, lastSound=-2, lastVol=-2, lastPanel, nextScreen, lastPress=-1;
         Point painted;
         IntPtr monitor;
         Rectangle screen;
@@ -161,7 +164,11 @@ namespace Momo {
             input.Button=OnButton;
             input.LocationChanged=TrackPointer;
             input.ToggleCursor=ToggleCursor;
-            if(!test)input.EnableShortcut();
+            if(!test){
+                input.EnableShortcut();
+                input.StackChanged=StackChanged;
+                stacking.Start(input.Handle);
+            }
             tray=new NotifyIcon{Icon=Logo,Text="墨墨 · 桌面小猫",ContextMenuStrip=menu};
             tray.MouseClick+=delegate(object s,MouseEventArgs e){if(e.Button==MouseButtons.Left)Open();};
             menu.Font=new Font("Microsoft YaHei UI",10);
@@ -191,7 +198,7 @@ namespace Momo {
         public void Open(){
             Panel.Show();Panel.WindowState=FormWindowState.Normal;Panel.Activate();Panel.BringToFront();}
         public void Change(){
-            if(!Opt.Replace){visibility.Restore();cursorFrame=false;}
+            if(!Opt.Replace){live.Restore();visibility.Restore();cursorFrame=false;}
             if(!Opt.Sound||Opt.Loudness==0)voices.Stop();
             if(!Test)Unsaved=!Opt.Save();
             Panel.RefreshState();lastPaint=-1;
@@ -211,7 +218,7 @@ namespace Momo {
         }
         public void TogglePause(){
             Paused=!Paused;
-            if(Paused){visibility.Restore();cursorFrame=false;overlay.Conceal();Toy.Conceal();Toy.ReleaseBall();havePosition=false;}
+            if(Paused){live.Restore();visibility.Restore();cursorFrame=false;overlay.Conceal();Toy.Conceal();Toy.ReleaseBall();havePosition=false;}
             else {Mouse.Restart();if(ToyOn)Toy.Place(Cursor.Position,Now);}
             tray.Text=Paused?"墨墨 · 已暂停":"墨墨 · 桌面小猫";
             Panel.RefreshState();
@@ -255,6 +262,13 @@ namespace Momo {
             if(r!=right)OnButton(r?4:8,0);
             if(m!=mid)OnButton(m?16:32,0);
         }
+        void StackChanged(){
+            stacking.Acknowledge();
+            if(ending||Paused||!havePosition||live.Active)return;
+            // Keep this outside the animation timer. In particular, an idle cat
+            // must not wait for its next sleeping frame to recover its Z order.
+            overlay.Raise();
+        }
         public void Tick(){
             double t=Now;
             if(show!=null && show.WaitOne(0))Open();
@@ -281,7 +295,7 @@ namespace Momo {
             }
             bool replace=Replacing;
             IntPtr hit=Win.GetAncestor(Win.WindowFromPoint(mouse),2);
-            if(hit!=under){under=hit;nextRaise=0;}
+
             bool overPanel=visible && Panel.Bounds.Contains(mouse) && hit==Panel.Handle;
             if(visible && t-lastPanel>=.024){ Panel.Step(t,mouse,overPanel);lastPanel=t; }
             double gap=t-Mouse.LastInput;
@@ -289,13 +303,20 @@ namespace Momo {
             int ms=active?15:visible?28:gap>Opt.Rest+1?55:31;
             if(loop.Interval!=ms)loop.Interval=ms;
             if(Paused||(!replace && (overPanel&&!Toy.Grabbed||menu.Visible))||!cursorKnown||(ci.flags&1)==0){
-                cursorFrame=false;visibility.Restore();
+                live.Restore();cursorFrame=false;visibility.Restore();
                 overlay.Conceal();havePosition=false;return;
             }
-            if(t>nextRaise){if(ToyOn)Toy.Raise();overlay.Raise();nextRaise=t+(replace?.4:1.0);}
+            // Check stacking before any animation throttle, even while napping.
+            bool relay=replace&&live.ComposedPanel(hit);
+            stacking.Enter(overlay,hit);
+            if(havePosition){
+                var body=new Point(mouse.X+bodyOffset.X,mouse.Y+bodyOffset.Y);
+                if(!relay && !stacking.Front(overlay,mouse,body))relay=replace;
+            }
             double dt=Math.Min(.1,t-lastPaint);
-            if(havePosition && cursorFrame==replace && painted==mouse && dt<(active?.014:.042))return;
+            if(havePosition && relay==live.Active && painted==mouse && (relay||cursorFrame==replace) && dt<(active?.014:.042))return;
             float h=Opt.Size*zoom;
+
             if(replace && overPanel && !Panel.OnStage && !Panel.TurnTrial && !Toy.Grabbed)h=Math.Min(h,33*zoom);
             if(replace && menu.Visible)h=Math.Min(h,30*zoom);
             Pose frame=Mouse.Current;
@@ -306,19 +327,30 @@ namespace Momo {
             }
             if(replace){
                 var layout=PointerFrame.Layout(mouse,screen,h,zoom,feet,frame.Kind==Act.Meow);
-                Graphics canvas=overlay.Begin(layout.Size.Width,layout.Size.Height);
+                // The extra surface is transparent and extends only right/down.
+                // The cat uses the identical pose, size, origin and hot spot on both paths.
+                Size surface=LiveCat.Surface(layout.Size,relay);
+                Graphics canvas=overlay.Begin(surface.Width,surface.Height);
                 bool editing=overPanel&&Panel.FinePointer(mouse);
                 if(editing)PointerFrame.Crosshair(canvas,layout.Hotspot.X,layout.Hotspot.Y,zoom);
                 else cat.Draw(canvas,frame,layout.Feet.X,layout.Feet.Y,h,Opt.Orange,Opt.Rim);
                 if(!editing && Opt.Dot)PointerFrame.Mark(canvas,layout.Hotspot.X,layout.Hotspot.Y,zoom,t-lastPress);
                 lastHot=layout.Hotspot;
+                bodyOffset=editing?Point.Empty:new Point(layout.Feet.X-layout.Hotspot.X,layout.Feet.Y-layout.Hotspot.Y-(int)(h*.36f));
+                if(relay && live.Present(ci.cursor,overlay,layout.Hotspot,t,active)){
+                    visibility.Restore();
+                    if(cursorFrame||!havePosition)overlay.Present(layout.Origin.X,layout.Origin.Y,0);
+                    cursorFrame=false;havePosition=true;lastPaint=t;painted=mouse;
+                    return;
+                }
                 bool visibleFrame=overlay.Present(layout.Origin.X,layout.Origin.Y);
+                if(!havePosition && visibleFrame)overlay.Raise();
                 if(!visibleFrame || !visibility.AfterFrame()){
-                    visibility.Restore();Opt.Replace=false;cursorFrame=havePosition=false;
+                    live.Restore();visibility.Restore();Opt.Replace=false;cursorFrame=havePosition=false;
                     tray.ShowBalloonTip(3000,"墨墨","当前无法替代系统指针，已保留原指针。",ToolTipIcon.Info);
                     Panel.RefreshState();return;
                 }
-                cursorFrame=havePosition=true;painted=mouse;lastPaint=t;
+                live.Restore();cursorFrame=havePosition=true;painted=mouse;lastPaint=t;
                 fx=mouse.X;fy=mouse.Y;return;
             }
             tx=Math.Max(screen.Left+h*.58,Math.Min(screen.Right-h*.58,tx));
@@ -331,6 +363,7 @@ namespace Momo {
             int n=(int)Math.Ceiling(h*2.12),baseY=(int)(h*1.46);
             Graphics g=overlay.Begin(n,n);
             cat.Draw(g,frame,n/2,baseY,h,Opt.Orange,Opt.Rim);
+            bodyOffset=new Point((int)Math.Round(fx)-mouse.X,(int)Math.Round(fy-h*.36f)-mouse.Y);
             overlay.Present((int)Math.Round(fx)-n/2,(int)Math.Round(fy)-baseY);
             painted=mouse;lastPaint=t;havePosition=true;
         }
@@ -338,7 +371,7 @@ namespace Momo {
         protected override void Dispose(bool disposing){if(disposing)Clean();base.Dispose(disposing);}
         void Clean(){
             if(ending)return;ending=true;
-            visibility.Dispose();loop.Stop();loop.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();input.Dispose();
+            stacking.Dispose();live.Dispose();visibility.Dispose();loop.Stop();loop.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();input.Dispose();
             endpoint.Dispose();overlay.Dispose();Toy.Dispose();Panel.Dispose();
             voices.Dispose();Logo.Dispose();
         }
@@ -346,6 +379,8 @@ namespace Momo {
 
     static class Program {
         [STAThread] public static void Main(string[] args){
+
+            if(args.Length>0 && args[0]=="--cursor-watch"){LiveCat.Watch(args);return;}
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
             bool created;
             using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\MomoKitty.4F5A.Show",out created)){
@@ -355,3 +390,4 @@ namespace Momo {
         }
     }
 }
+

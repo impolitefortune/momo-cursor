@@ -113,14 +113,14 @@ namespace Momo {
             return P(d*S(pose.Angle)*(.37*height+radius*.78),
               d*(.10*height+z*(.26*height+radius*.92)-Math.Pow(Math.Max(0,-z),7)*height*.175));
         }
-        public void Draw(Graphics target, Pose pose, float x,float baseline,float height,bool orange=false,bool rim=false,bool skeleton=false) {
+        public void Draw(Graphics target, Pose pose, float x,float baseline,float height,bool orange=false,bool rim=false,bool skeleton=false,bool shadow=true) {
             g=target; p=pose; a=p.Kind; time=Math.Max(0,p.T); ginger=orange; bones=skeleton;
             fur=orange?Orange:Black; far=orange?Color.FromArgb(197,84,29):Color.FromArgb(5,6,9);
             light=orange?Color.FromArgb(255,164,72):Color.FromArgb(20,22,27);
             Compute();
             GraphicsState old=g.Save(); g.TranslateTransform(x,baseline);g.ScaleTransform(height/70,height/70);
             double wide=14+11*Math.Abs(side)+quiet*7+upside*11;
-            for(int j=0;j<5;j++)Ink.Oval(g,Shadow,sprawl*5,1,wide+j*1.8,2+j*.85);
+            if(shadow)for(int j=0;j<5;j++)Ink.Oval(g,Shadow,sprawl*5,1,wide+j*1.8,2+j*.85);
             if(upside>.01){
                 Color shade=Color.FromArgb((int)(upside*52),25,25,31);
                 Ink.Oval(g,shade,sprawl*5,.35,36,2.4);
